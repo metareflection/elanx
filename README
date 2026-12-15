@@ -1,12 +1,16 @@
 Declare your uv-style inline dependencies:
-https://docs.astral.sh/uv/guides/scripts/#declaring-script-dependencies
 
     -- /// script
     -- lean = "v4.36.0"
     -- dependencies = ["leanprover-community/batteries@v4.36.0"]
     -- ///
 
+
 And invoke with:
 
     $ uvx --from git+https://github.com/metareflection/leanx.git leanx check examples/hello.lean -- Ada
     Hello, Ada!
+
+
+References:
+- https://docs.astral.sh/uv/guides/scripts/#declaring-script-dependencies
