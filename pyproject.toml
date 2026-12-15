@@ -1,12 +1,8 @@
-[build-system]
-requires = ["uv_build>=0.9,<0.13"]
-build-backend = "uv_build"
-
 [project]
 name = "leanx"
 version = "0.1.0"
-description = "Check and run standalone Lean files with inline dependencies"
-readme = "README.md"
+description = "Run standalone Lean files with inline dependencies"
+readme = { file = "README", content-type = "text/plain" }
 requires-python = ">=3.11"
 dependencies = ["filelock>=3.16"]
 
@@ -16,5 +12,9 @@ leanx = "leanx:main"
 [project.urls]
 Repository = "https://github.com/metareflection/leanx"
 
-[tool.uv.build-backend]
-module-root = ""
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+py-modules = ["leanx"]

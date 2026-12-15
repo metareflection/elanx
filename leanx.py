@@ -1,19 +1,23 @@
-"""Run trusted Lean files with a pinned toolchain and optional Git dependencies."""
-
 import argparse
 import hashlib
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
 import tomllib
+from pathlib import Path
 
 from filelock import FileLock
 
 
+# ===----------------------------------------------------------------------=== #
+# script metadata
+# ===----------------------------------------------------------------------=== #
+
+
 def metadata(path: Path) -> tuple[str, dict[str, tuple[str, str]]]:
+    # Read the leading TOML block and resolve Git dependency names.
     lines = iter(path.read_text(encoding="utf-8-sig").lstrip().splitlines())
     if next(lines, "").rstrip() != "-- /// script":
         raise ValueError("expected a leading -- /// script block")
@@ -39,8 +43,8 @@ def metadata(path: Path) -> tuple[str, dict[str, tuple[str, str]]]:
     packages = {}
     part = r"([A-Za-z0-9][A-Za-z0-9_.-]*)"
     for dep in deps:
-        match = isinstance(dep, str) and re.fullmatch(f"{part}/{part}@{part}", dep)
-        if not match:
+        match = re.fullmatch(f"{part}/{part}@{part}", dep) if isinstance(dep, str) else None
+        if match is None:
             raise ValueError(f"expected owner/repo@revision, got {dep!r}")
         owner, repo, rev = match.groups()
         name = repo
@@ -52,19 +56,26 @@ def metadata(path: Path) -> tuple[str, dict[str, tuple[str, str]]]:
     return version, packages
 
 
-def lakefile(packages):
+def lakefile(packages: dict[str, tuple[str, str]]) -> str:
+    # Keep package order stable across scripts sharing the same cache.
     text = 'name = "leanx_env"\n'
     for name, (url, rev) in sorted(packages.items()):
         text += f'\n[[require]]\nname = "{name}"\ngit = "{url}"\nrev = "{rev}"\n'
     return text
 
 
-def cache_root():
+# ===----------------------------------------------------------------------=== #
+# dependency environments
+# ===----------------------------------------------------------------------=== #
+
+
+def cache_root() -> Path:
     base = Path(os.getenv("XDG_CACHE_HOME") or Path.home() / ".cache")
     return Path(os.getenv("LEANX_CACHE_DIR") or base / "leanx").expanduser().resolve()
 
 
-def manage(action):
+def manage(action: str) -> None:
+    # Only list or remove workspaces marked as belonging to leanx.
     root = cache_root()
     if not root.is_dir():
         return
@@ -80,7 +91,8 @@ def manage(action):
                 print(env, (env / "lean-toolchain").read_text().strip())
 
 
-def execute(path, args):
+def execute(path: Path, args: list[str] | None) -> int:
+    # Invoke Lean directly unless imports require a Lake workspace.
     version, packages = metadata(path)
     home = Path(os.getenv("ELAN_HOME") or Path.home() / ".elan")
     elan = shutil.which("elan") or shutil.which("elan", path=str(home / "bin"))
@@ -88,9 +100,9 @@ def execute(path, args):
         raise ValueError("install elan first: https://github.com/leanprover/elan")
     toolchain = "leanprover/lean4:" + version
     prefix = [elan, "run", "--install", toolchain]
+    run = [] if args is None else ["--run", path, *args]
     if not packages:
-        command = [path] if args is None else ["--run", path, *args]
-        return subprocess.call([*prefix, "lean", *command])
+        return subprocess.call([*prefix, "lean", *(run or [path])])
 
     spec = lakefile(packages)
     digest = hashlib.sha256(f"1\n{toolchain}\n{spec}".encode()).hexdigest()
@@ -111,20 +123,24 @@ def execute(path, args):
                 subprocess.run([*lake, "exe", "cache", "get"], cwd=env, check=True)
             ready.touch()
         # Lake builds imported modules. Lean consumes the path following --run.
-        extra = [] if args is None else ["--", "--run", path, *args]
+        extra = ["--", *run] if run else []
         return subprocess.call([*lake, "lean", path, *extra], cwd=env)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+# ===----------------------------------------------------------------------=== #
+# command line
+# ===----------------------------------------------------------------------=== #
+
+
+def main() -> int:
+    # Dispatch commands and propagate exit codes from Lean and Lake.
+    parser = argparse.ArgumentParser(description="Run trusted Lean files with a pinned toolchain and optional Git dependencies.")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("check", help="check a Lean file").add_argument("file", type=Path)
     run = sub.add_parser("run", help="execute main")
     run.add_argument("file", type=Path)
     run.add_argument("args", nargs=argparse.REMAINDER)
-    sub.add_parser("cache", help="manage environments").add_argument(
-        "action", choices=["list", "clean"]
-    )
+    sub.add_parser("cache", help="manage environments").add_argument("action", choices=["list", "clean"])
     opts = parser.parse_args()
     try:
         if opts.command == "cache":
@@ -136,3 +152,7 @@ def main():
     except (OSError, ValueError) as error:
         print(f"leanx: {error}", file=sys.stderr)
         return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -31,6 +31,7 @@ if "--run" in args or "lake" not in args:
 
 class CliTests(unittest.TestCase):
     def setUp(self):
+        # Isolate the cache and log every invocation of a fake elan.
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.temp = Path(temp.name)
@@ -41,47 +42,26 @@ class CliTests(unittest.TestCase):
         elan = bin_dir / "elan"
         elan.write_text(f"#!{sys.executable}\n{FAKE_ELAN}", encoding="utf-8")
         elan.chmod(0o755)
-        self.env = {
-            **os.environ,
-            "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
-            "LEANX_TEST_LOG": str(self.log),
-            "LEANX_CACHE_DIR": str(self.cache),
-        }
+        path = f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"
+        self.env = dict(os.environ, PATH=path, LEANX_TEST_LOG=str(self.log), LEANX_CACHE_DIR=str(self.cache))
 
-    def script(self, *, dependencies=None):
+    def script(self, *, dependencies=None, version=LEAN):
+        # Use a path with spaces to exercise argument handling.
         path = self.temp / "Sample file.lean"
-        lines = ["-- /// script", f'-- lean = "{LEAN}"']
-        if dependencies is not None:
-            lines.append(f"-- dependencies = {json.dumps(dependencies)}")
-        lines.extend(["-- ///", "def main : IO Unit := pure ()"])
-        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        deps = "" if dependencies is None else f"-- dependencies = {json.dumps(dependencies)}\n"
+        path.write_text(f'-- /// script\n-- lean = "{version}"\n{deps}-- ///\ndef main : IO Unit := pure ()\n', encoding="utf-8")
         return path
 
     def cli(self, *args, **extra_env):
-        return subprocess.run(
-            [sys.executable, "-m", "leanx", *map(str, args)],
-            cwd=ROOT,
-            env={**self.env, **extra_env},
-            text=True,
-            capture_output=True,
-            timeout=20,
-            check=False,
-        )
+        return subprocess.run([sys.executable, "-m", "leanx", *map(str, args)], cwd=ROOT, env={**self.env, **extra_env}, text=True, capture_output=True, timeout=20)
 
     def calls(self):
         if not self.log.exists():
             return []
-        return [
-            json.loads(line)
-            for line in self.log.read_text(encoding="utf-8").splitlines()
-        ]
+        return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
 
     def updates(self):
-        return [
-            call
-            for call in self.calls()
-            if "lake" in call["args"] and "update" in call["args"]
-        ]
+        return [call for call in self.calls() if call["args"][-2:] == ["lake", "update"]]
 
     def assert_success(self, result):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -89,9 +69,7 @@ class CliTests(unittest.TestCase):
     def test_check_and_run_forward_arguments_and_exit_status(self):
         script = self.script()
         check = self.cli("check", script, LEANX_TEST_EXIT_CODE="11")
-        run = self.cli(
-            "run", script, "--", "two words", "--flag", LEANX_TEST_EXIT_CODE="17"
-        )
+        run = self.cli("run", script, "--", "two words", "--flag", LEANX_TEST_EXIT_CODE="17")
 
         self.assertEqual(check.returncode, 11, check.stdout + check.stderr)
         self.assertEqual(run.returncode, 17, run.stdout + run.stderr)
@@ -99,10 +77,7 @@ class CliTests(unittest.TestCase):
         self.assertIn(TOOLCHAIN, check_call["args"])
         self.assertEqual(check_call["args"][-2:], ["lean", str(script)])
         self.assertIn(TOOLCHAIN, run_call["args"])
-        self.assertEqual(
-            run_call["args"][-5:],
-            ["lean", "--run", str(script), "two words", "--flag"],
-        )
+        self.assertEqual(run_call["args"][-5:], ["lean", "--run", str(script), "two words", "--flag"])
 
     def test_malformed_headers_fail_before_invoking_elan(self):
         script = self.temp / "Broken.lean"
@@ -126,19 +101,25 @@ class CliTests(unittest.TestCase):
         update, = self.updates()
         workspace = Path(update["cwd"])
         self.assertTrue(workspace.is_relative_to(self.cache))
-        self.assertEqual(
-            (workspace / "lean-toolchain").read_text(encoding="utf-8").strip(),
-            TOOLCHAIN,
-        )
-        self.assertIn(
-            "https://github.com/user/repo",
-            (workspace / "lakefile.toml").read_text(encoding="utf-8"),
-        )
-        checks = [call for call in self.calls() if call["args"][-3:] == [
-            "lake", "lean", str(script)
-        ]]
+        self.assertEqual((workspace / "lean-toolchain").read_text(encoding="utf-8").strip(), TOOLCHAIN)
+        self.assertIn("https://github.com/user/repo", (workspace / "lakefile.toml").read_text(encoding="utf-8"))
+        checks = [call for call in self.calls() if call["args"][-3:] == ["lake", "lean", str(script)]]
         self.assertEqual(len(checks), 2)
         self.assertTrue(all(call["cwd"] == str(workspace) for call in checks))
+
+    def test_dependency_run_forwards_arguments_and_exit_status(self):
+        script = self.script(dependencies=["user/repo@v1"])
+        result = self.cli("run", script, "--", "two words", "--flag", LEANX_TEST_EXIT_CODE="17")
+        self.assertEqual(result.returncode, 17, result.stdout + result.stderr)
+        update, run = self.calls()
+        self.assertEqual(run["cwd"], update["cwd"])
+        self.assertEqual(run["args"][-9:], [TOOLCHAIN, "lake", "lean", str(script), "--", "--run", str(script), "two words", "--flag"])
+
+    def test_dependency_workspace_key_includes_toolchain_and_revision(self):
+        for version, revision in ((LEAN, "v1"), (LEAN, "v2"), ("v4.35.0", "v2")):
+            script = self.script(version=version, dependencies=[f"user/repo@{revision}"])
+            self.assert_success(self.cli("check", script))
+        self.assertEqual(len({call["cwd"] for call in self.updates()}), 3)
 
     def test_mathlib_alias_and_cache(self):
         script = self.script(dependencies=["leanprover-community/mathlib@v4.36.0"])
@@ -161,17 +142,29 @@ class CliTests(unittest.TestCase):
         self.assert_success(self.cli("check", script))
         self.assertEqual(len(self.updates()), 2)
 
+    @unittest.skipUnless(os.name == "posix" and os.geteuid() != 0, "requires non-root POSIX permissions")
+    def test_unreadable_cache(self):
+        self.cache.mkdir(mode=0)
+        self.addCleanup(self.cache.chmod, 0o700)
+        self.assertNotEqual(self.cli("cache", "clean").returncode, 0)
+
     def test_cache_list_and_clean(self):
         script = self.script(dependencies=["user/repo@v1"])
         self.assert_success(self.cli("check", script))
         update, = self.updates()
         workspace = Path(update["cwd"])
+        unrelated = self.cache / "unrelated"
+        unmarked = self.cache / ("env-" + "0" * 64)
+        unrelated.mkdir()
+        unmarked.mkdir()
         listing = self.cli("cache", "list")
 
         self.assert_success(listing)
         self.assertIn(workspace.name, listing.stdout)
         self.assert_success(self.cli("cache", "clean"))
         self.assertFalse(workspace.exists())
+        self.assertTrue(unrelated.is_dir())
+        self.assertTrue(unmarked.is_dir())
         listing = self.cli("cache", "list")
         self.assert_success(listing)
         self.assertNotIn(workspace.name, listing.stdout)
