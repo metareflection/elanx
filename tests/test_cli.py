@@ -8,7 +8,7 @@ import tempfile
 import tomllib
 import unittest
 
-from leanx import lakefile
+from leanx import lakefile, metadata
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,6 +28,8 @@ if "lake" in args and "update" in args:
     if os.environ.get("LEANX_TEST_FAIL_UPDATE"):
         sys.exit(29)
     Path("lake-manifest.json").write_text("{}", encoding="utf-8")
+if args[-3:] == ["exe", "cache", "get"] and os.getenv("LEANX_TEST_FAIL_CACHE"):
+    sys.exit(31)
 if "--run" in args or "lake" not in args:
     sys.exit(int(os.environ.get("LEANX_TEST_EXIT_CODE", "0")))
 """
@@ -130,6 +132,56 @@ class CliTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(self.calls(), [])
 
+    def test_uncaught_errors_show_tracebacks(self):
+        missing = self.temp / "missing.lean"
+        broken = self.temp / "broken.lean"
+        broken.write_text("-- /// script\n-- lean = \n-- ///")
+        for path, error in [(missing, "FileNotFoundError"), (broken, "TOMLDecodeError"), (self.script(version="nightly"), "AssertionError")]:
+            with self.subTest(error=error):
+                result = self.cli("check", path)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("Traceback", result.stderr)
+                self.assertIn(error, result.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_invalid_dependency_specs(self):
+        for deps in ["a/b@v1", [42], ["../b@v1"], ["a/b@-flag"], ["a/b@v1", "c/b@v2"], ["a/leanx_env@v1"]]:
+            with self.subTest(deps=deps), self.assertRaises(AssertionError):
+                metadata(self.script(dependencies=deps))
+
+    def test_dependency_order_and_script_edits_reuse_cache(self):
+        deps = ["a/b@v1", "c/d@v2"]
+        self.assert_success(self.cli("check", self.script(dependencies=deps)))
+        script = self.script(dependencies=deps[::-1])
+        script.write_text(script.read_text() + "#check Nat\n")
+        self.assert_success(self.cli("check", script))
+        self.assertEqual(len(self.updates()), 1)
+
+    def test_failed_mathlib_download_is_retried(self):
+        script = self.script(dependencies=["leanprover-community/mathlib4@v4.36.0"])
+        failed = self.cli("check", script, LEANX_TEST_FAIL_CACHE="1")
+        self.assertEqual(failed.returncode, 31)
+        self.assertNotIn("Traceback", failed.stderr)
+        self.assertEqual(len(self.calls()), 2)
+        self.assert_success(self.cli("check", script))
+        self.assertEqual(len([c for c in self.calls() if c["args"][-3:] == ["exe", "cache", "get"]]), 2)
+
+    def test_script_flags_are_opaque(self):
+        script = self.script()
+        args = ["--help", "--some_flag", "--", "", "two words"]
+        self.assert_success(self.cli("run", script, "--", *args))
+        self.assertEqual(self.calls()[0]["args"][-len(args):], args)
+
+    def test_missing_elan(self):
+        result = self.cli("check", self.script(), PATH=str(self.temp), ELAN_HOME=str(self.temp / "empty"))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("install elan", result.stderr)
+
+    def test_empty_cache(self):
+        for action in ["list", "clean"]:
+            self.assert_success(self.cli("cache", action))
+        self.assertFalse(self.cache.exists())
+
     def test_workspace_keeps_previous_cache_key(self):
         url = "https://github.com/user/repo.git"
         expected = f'name = "leanx_env"\n\n[[require]]\nname = "repo"\ngit = "{url}"\nrev = "v1"\n'
@@ -177,7 +229,7 @@ class CliTests(unittest.TestCase):
     def test_failed_update_is_retried(self):
         script = self.script(dependencies=["user/repo@v1"])
         failed = self.cli("check", script, LEANX_TEST_FAIL_UPDATE="1")
-        self.assertNotEqual(failed.returncode, 0)
+        self.assertEqual(failed.returncode, 29)
         self.assertEqual(len(self.calls()), 1)
 
         self.assert_success(self.cli("check", script))

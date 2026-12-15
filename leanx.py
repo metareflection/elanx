@@ -151,8 +151,6 @@ def cli() -> int:
         return tyro.cli(main, args=argv, prog="leanx")
     except subprocess.CalledProcessError as error:
         return error.returncode
-    except (AssertionError, OSError, ValueError) as error:
-        sys.exit(f"leanx: {error}")
 
 
 if __name__ == "__main__":
