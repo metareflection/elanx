@@ -6,6 +6,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 
 from leanx import lakefile, metadata
 
@@ -48,7 +49,7 @@ class CliTests(unittest.TestCase):
         elan.write_text(f"#!{sys.executable}\n{FAKE_ELAN}", encoding="utf-8")
         elan.chmod(0o755)
         path = f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"
-        self.env = dict(os.environ, PATH=path, LEANX_TEST_LOG=str(self.log), LEANX_CACHE_DIR=str(self.cache))
+        self.env = dict(os.environ, PATH=path, LEANX_TEST_LOG=str(self.log), XDG_CACHE_HOME=str(self.cache), HOME=str(self.temp), LEANX_CACHE_DIR=str(self.temp / "ignored"))
 
     def script(self, *, dependencies=None, version=LEAN):
         # exercise paths with spaces
@@ -178,19 +179,28 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.calls()[0]["args"][-len(args):], args)
 
     def test_missing_elan(self):
-        result = self.cli("check", self.script(), PATH=str(self.temp), ELAN_HOME=str(self.temp / "empty"))
+        result = self.cli("check", self.script(), PATH=str(self.temp), ELAN_HOME=str(self.temp))
         self.assertEqual(result.returncode, 1)
-        self.assertIn("install elan", result.stderr)
+        self.assertIn("elan", result.stderr)
+        self.assertEqual(self.calls(), [])
 
-    def test_empty_cache(self):
+    def test_cache_commands_removed(self):
         for action in ["list", "clean"]:
-            self.assert_success(self.cli("cache", action))
+            self.assertNotEqual(self.cli("cache", action).returncode, 0)
         self.assertFalse(self.cache.exists())
 
     def test_workspace_keeps_previous_cache_key(self):
         url = "https://github.com/user/repo.git"
         expected = f'name = "leanx_env"\n\n[[require]]\nname = "repo"\ngit = "{url}"\nrev = "v1"\n'
         self.assertEqual(lakefile({"repo": (url, "v1")}), expected)
+
+    def test_concurrent_checks_share_one_update(self):
+        script = self.script(dependencies=["user/repo@v1"])
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            checks = [pool.submit(self.cli, "check", script) for _ in range(2)]
+            for check in checks:
+                self.assert_success(check.result())
+        self.assertEqual(len(self.updates()), 1)
 
     def test_dependency_workspace_is_reused(self):
         script = self.script(dependencies=["user/repo@v1"])
@@ -199,7 +209,8 @@ class CliTests(unittest.TestCase):
 
         update, = self.updates()
         workspace = Path(update["cwd"])
-        self.assertTrue(workspace.is_relative_to(self.cache))
+        self.assertTrue(workspace.is_relative_to(self.temp))
+        self.assertFalse((self.temp / "ignored").exists())
         self.assertEqual((workspace / "lean-toolchain").read_text(encoding="utf-8").strip(), TOOLCHAIN)
         self.assertIn("https://github.com/user/repo", (workspace / "lakefile.toml").read_text(encoding="utf-8"))
         checks = [call for call in self.calls() if call["args"][-3:] == ["lake", "lean", str(script)]]
@@ -240,33 +251,6 @@ class CliTests(unittest.TestCase):
         self.assert_success(self.cli("check", script))
         self.assert_success(self.cli("check", script))
         self.assertEqual(len(self.updates()), 2)
-
-    @unittest.skipUnless(os.name == "posix" and os.geteuid() != 0, "requires non-root POSIX permissions")
-    def test_unreadable_cache(self):
-        self.cache.mkdir(mode=0)
-        self.addCleanup(self.cache.chmod, 0o700)
-        self.assertNotEqual(self.cli("cache", "clean").returncode, 0)
-
-    def test_cache_list_and_clean(self):
-        script = self.script(dependencies=["user/repo@v1"])
-        self.assert_success(self.cli("check", script))
-        update, = self.updates()
-        workspace = Path(update["cwd"])
-        unrelated = self.cache / "unrelated"
-        unmarked = self.cache / ("env-" + "0" * 64)
-        unrelated.mkdir()
-        unmarked.mkdir()
-        listing = self.cli("cache", "list")
-
-        self.assert_success(listing)
-        self.assertIn(workspace.name, listing.stdout)
-        self.assert_success(self.cli("cache", "clean"))
-        self.assertFalse(workspace.exists())
-        self.assertTrue(unrelated.is_dir())
-        self.assertTrue(unmarked.is_dir())
-        listing = self.cli("cache", "list")
-        self.assert_success(listing)
-        self.assertNotIn(workspace.name, listing.stdout)
 
 
 if __name__ == "__main__":

@@ -1,10 +1,9 @@
 import hashlib
-import os
 import re
-import shutil
 import subprocess
 import sys
 import tomllib
+from functools import partial
 from pathlib import Path
 from typing import Literal
 
@@ -14,17 +13,11 @@ from filelock import FileLock
 from platformdirs import user_cache_path
 
 
-# ===----------------------------------------------------------------------=== #
-# script metadata
-# ===----------------------------------------------------------------------=== #
-
-
 def metadata(path: Path) -> tuple[str, dict[str, tuple[str, str]]]:
-    # leading lean comments -> toolchain + git revisions
     lines = path.read_text(encoding="utf-8-sig").lstrip().splitlines()
     assert lines and lines[0].rstrip() == "-- /// script", "expected a leading -- /// script block"
     end = next((i for i, line in enumerate(lines) if line.strip() == "-- ///"), None)
-    assert end, "missing closing -- ///"
+    assert end is not None, "missing closing -- ///"
     block = [line.lstrip() for line in lines[1:end]]
     assert all(line.startswith("--") for line in block), "expected comments in script metadata"
     data = tomllib.loads("\n".join(line[2:] for line in block))
@@ -49,97 +42,42 @@ def metadata(path: Path) -> tuple[str, dict[str, tuple[str, str]]]:
 
 
 def lakefile(packages: dict[str, tuple[str, str]]) -> str:
-    # canonical dependency order for the cache key
     deps = (tomli_w.dumps(dict(name=name, git=url, rev=rev)) for name, (url, rev) in sorted(packages.items()))
     return 'name = "leanx_env"\n' + "".join("\n[[require]]\n" + dep for dep in deps)
 
 
-# ===----------------------------------------------------------------------=== #
-# lake workspaces
-# ===----------------------------------------------------------------------=== #
-
-
-def cache_root() -> Path:
-    # platform cache with an explicit workspace override
-    return Path(os.getenv("LEANX_CACHE_DIR") or user_cache_path("leanx")).expanduser().resolve()
-
-
-def manage(env: Path, action: str) -> None:
-    # lock before checking ownership to avoid racing lake
-    if not re.fullmatch("env-[a-f0-9]{64}", env.name):
-        return
-    with FileLock(str(env) + ".lock"):
-        if env.is_symlink() or not (env / ".leanx").is_file():
-            return
-        if action == "clean":
-            return shutil.rmtree(env)
-        print(env, (env / "lean-toolchain").read_text().strip())
-
-
-def prepare(env: Path, lake: list[str], toolchain: str, spec: str, mathlib: bool) -> int:
-    # publish .ready only after all downloads succeed
-    assert not env.is_symlink(), f"refusing symlinked environment: {env}"
-    ready = env / ".ready"
-    if ready.exists():
-        return 0
-    env.mkdir(exist_ok=True)
-    (env / "lean-toolchain").write_text(toolchain + "\n")
-    (env / "lakefile.toml").write_text(spec)
-    (env / ".leanx").touch()
-    status = subprocess.call([*lake, "update"], cwd=env)
-    if not status and mathlib:
-        status = subprocess.call([*lake, "exe", "cache", "get"], cwd=env)
-    if not status:
-        ready.touch()
-    return status
-
-
-def execute(path: Path, args: tuple[str, ...] | None) -> int:
-    # bypass lake for standalone scripts
+def main(command: Literal["check", "run"], target: str, args: tuple[str, ...] = (), /) -> int:
+    assert command == "run" or not args, f"unexpected arguments for {command}"
+    path = Path(target).resolve(strict=True)
     version, packages = metadata(path)
-    home = Path(os.getenv("ELAN_HOME") or Path.home() / ".elan")
-    elan = shutil.which("elan") or shutil.which("elan", path=str(home / "bin"))
-    assert elan, "install elan first: https://github.com/leanprover/elan"
     toolchain = "leanprover/lean4:" + version
-    prefix = [elan, "run", "--install", toolchain]
-    run = [] if args is None else ["--run", path, *args]
+    prefix = ["elan", "run", "--install", toolchain]
+    run = ["--run", path, *args] if command == "run" else []
     if not packages:
         return subprocess.call([*prefix, "lean", *(run or [path])])
 
     spec = lakefile(packages)
     digest = hashlib.sha256(f"1\n{toolchain}\n{spec}".encode()).hexdigest()
-    env = cache_root() / f"env-{digest}"
+    env = user_cache_path("leanx").resolve() / f"env-{digest}"
     lake = [*prefix, "lake"]
     with FileLock(str(env) + ".lock"):
-        status = prepare(env, lake, toolchain, spec, "mathlib" in packages)
-        # lake and lean --run each consume a path
-        extra = ["--", *run] if run else []
-        return status or subprocess.call([*lake, "lean", path, *extra], cwd=env)
+        assert not env.is_symlink(), f"refusing symlinked environment: {env}"
+        ready = env / ".ready"
+        if not ready.exists():
+            env.mkdir(exist_ok=True)
+            (env / "lean-toolchain").write_text(toolchain + "\n")
+            (env / "lakefile.toml").write_text(spec)
+            status = subprocess.call([*lake, "update"], cwd=env)
+            if not status and "mathlib" in packages:
+                status = subprocess.call([*lake, "exe", "cache", "get"], cwd=env)
+            if status:
+                return status
+            ready.touch()
+        extra = ["--", *run] if run else []  # lake and lean --run each consume a path
+        return subprocess.call([*lake, "lean", path, *extra], cwd=env)
 
 
-# ===----------------------------------------------------------------------=== #
-# command line
-# ===----------------------------------------------------------------------=== #
-
-
-def main(command: Literal["check", "run", "cache"], target: str, args: tuple[str, ...] = (), /) -> int:
-    # forward script argv unchanged after the path
-    assert command == "run" or not args, f"unexpected arguments for {command}"
-    if command != "cache":
-        return execute(Path(target).resolve(strict=True), args if command == "run" else None)
-
-    assert target in ("list", "clean"), "expected cache list or cache clean"
-    root = cache_root()
-    if not root.is_dir():
-        return 0
-    for env in sorted(root.iterdir()):
-        manage(env, target)
-    return 0
-
-
-def cli() -> int:
-    return tyro.cli(main)
-
+cli = partial(tyro.cli, main)
 
 if __name__ == "__main__":
     sys.exit(cli())
