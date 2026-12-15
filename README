@@ -1,14 +1,15 @@
-Declare PEP723 style inline dependencies in Lean:
-
+Declare PEP-723 style inline dependencies in Lean:
+    
     -- /// script
     -- lean = "v4.36.0"
     -- dependencies = ["leanprover-community/batteries@v4.36.0"]
     -- ///
 
+    import Batteries.Data.List.Basic
+    def main (args : List String) : IO Unit := IO.println args
+
 
 And invoke with:
 
-    $ uvx --from git+https://github.com/metareflection/leanx.git leanx run examples/hello.lean -- Ada
-    Hello, Ada!
-    $ uv run leanx.py run examples/hello.lean -- Ada
+    $ uvx --from git+https://github.com/metareflection/leanx.git leanx check examples/hello.lean -- Ada
     Hello, Ada!
