@@ -104,10 +104,14 @@ class CliTests(unittest.TestCase):
     def test_run_without_separator(self):
         script = self.script()
         self.assert_success(self.cli("run", script))
-        self.assert_success(self.cli("run", script, "--flag"))
-        plain, flagged = self.calls()
+        self.assert_success(self.cli("run", script, "Ada"))
+        plain, positional = self.calls()
         self.assertEqual(plain["args"][-3:], ["lean", "--run", str(script)])
-        self.assertEqual(flagged["args"][-4:], ["lean", "--run", str(script), "--flag"])
+        self.assertEqual(positional["args"][-4:], ["lean", "--run", str(script), "Ada"])
+
+    def test_flags_require_separator(self):
+        self.assertNotEqual(self.cli("run", self.script(), "--flag").returncode, 0)
+        self.assertEqual(self.calls(), [])
 
     def test_separator_before_path(self):
         script = self.script()

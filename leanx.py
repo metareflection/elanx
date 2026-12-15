@@ -138,11 +138,7 @@ def main(command: Literal["check", "run", "cache"], target: str, args: tuple[str
 
 
 def cli() -> int:
-    # keep script flags out of tyro option parsing
-    argv = sys.argv[1:]
-    if len(argv) > 2 and argv[0] == "run" and "--" not in argv[1:3]:
-        argv.insert(2, "--")
-    return tyro.cli(main, args=argv, prog="leanx")
+    return tyro.cli(main)
 
 
 if __name__ == "__main__":
