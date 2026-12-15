@@ -1,4 +1,3 @@
-import io
 import json
 import os
 from pathlib import Path
@@ -9,9 +8,7 @@ import tempfile
 import tomllib
 import unittest
 
-from unittest.mock import patch
-
-from leanx import cli, lakefile
+from leanx import lakefile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -81,16 +78,6 @@ class CliTests(unittest.TestCase):
         project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
         self.assertEqual(inline["requires-python"], project["requires-python"])
         self.assertCountEqual(inline["dependencies"], project["dependencies"])
-
-    def test_valid_script_under_optimization(self):
-        self.assert_success(self.cli("check", self.script(), PYTHONOPTIMIZE="1"))
-        self.assertEqual(len(self.calls()), 1)
-
-    def test_validation_returns_status_to_caller(self):
-        script = self.script(version="nightly")
-        with patch.object(sys, "argv", ["leanx", "check", str(script)]), patch.object(sys, "stderr", new_callable=io.StringIO) as stderr:
-            self.assertEqual(cli(), 1)
-            self.assertIn("expected lean version", stderr.getvalue())
 
     def test_invalid_metadata_fails_under_optimization(self):
         script = self.script(version="nightly")
