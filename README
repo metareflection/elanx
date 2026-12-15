@@ -12,7 +12,7 @@ Declare PEP-723 style inline dependencies in Lean:
 
 Then run:
 
-    $ uvx --from git+https://github.com/metareflection/elanx.git elanx run https://raw.githubusercontent.com/metareflection/elanx/main/examples/batteries.lean -- Ada
+    $ uvx --from git+https://github.com/metareflection/elanx.git elanx run ./examples/batteries.lean -- Ada
 
     > info: elanx_env: no previous manifest, creating one from scratch
     > info: batteries: materializing new dependency
