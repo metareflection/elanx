@@ -1,8 +1,3 @@
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["filelock>=3.16", "platformdirs>=4", "tomli-w>=1", "tyro>=1.0"]
-# ///
-
 import hashlib
 import os
 import re
@@ -81,20 +76,22 @@ def manage(env: Path, action: str) -> None:
         print(env, (env / "lean-toolchain").read_text().strip())
 
 
-def prepare(env: Path, lake: list[str], toolchain: str, spec: str, mathlib: bool) -> None:
+def prepare(env: Path, lake: list[str], toolchain: str, spec: str, mathlib: bool) -> int:
     # publish .ready only after all downloads succeed
     assert not env.is_symlink(), f"refusing symlinked environment: {env}"
     ready = env / ".ready"
     if ready.exists():
-        return
+        return 0
     env.mkdir(exist_ok=True)
     (env / "lean-toolchain").write_text(toolchain + "\n")
     (env / "lakefile.toml").write_text(spec)
     (env / ".leanx").touch()
-    subprocess.run([*lake, "update"], cwd=env, check=True)
-    if mathlib:
-        subprocess.run([*lake, "exe", "cache", "get"], cwd=env, check=True)
-    ready.touch()
+    status = subprocess.call([*lake, "update"], cwd=env)
+    if not status and mathlib:
+        status = subprocess.call([*lake, "exe", "cache", "get"], cwd=env)
+    if not status:
+        ready.touch()
+    return status
 
 
 def execute(path: Path, args: tuple[str, ...] | None) -> int:
@@ -114,10 +111,10 @@ def execute(path: Path, args: tuple[str, ...] | None) -> int:
     env = cache_root() / f"env-{digest}"
     lake = [*prefix, "lake"]
     with FileLock(str(env) + ".lock"):
-        prepare(env, lake, toolchain, spec, "mathlib" in packages)
+        status = prepare(env, lake, toolchain, spec, "mathlib" in packages)
         # lake and lean --run each consume a path
         extra = ["--", *run] if run else []
-        return subprocess.call([*lake, "lean", path, *extra], cwd=env)
+        return status or subprocess.call([*lake, "lean", path, *extra], cwd=env)
 
 
 # ===----------------------------------------------------------------------=== #
@@ -142,15 +139,10 @@ def main(command: Literal["check", "run", "cache"], target: str, args: tuple[str
 
 def cli() -> int:
     # keep script flags out of tyro option parsing
-    if not __debug__:
-        sys.exit("leanx requires assertions enabled")
     argv = sys.argv[1:]
     if len(argv) > 2 and argv[0] == "run" and "--" not in argv[1:3]:
         argv.insert(2, "--")
-    try:
-        return tyro.cli(main, args=argv, prog="leanx")
-    except subprocess.CalledProcessError as error:
-        return error.returncode
+    return tyro.cli(main, args=argv, prog="leanx")
 
 
 if __name__ == "__main__":

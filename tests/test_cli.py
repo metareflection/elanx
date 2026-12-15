@@ -1,7 +1,6 @@
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
@@ -72,17 +71,19 @@ class CliTests(unittest.TestCase):
     def assert_success(self, result):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_inline_metadata_matches_project(self):
-        source = (ROOT / "leanx.py").read_text(encoding="utf-8")
-        block = re.search(r"^# /// script\n((?:^#(?: [^\n]*)?\n)*?)^# ///$", source, re.MULTILINE)
-        self.assertIsNotNone(block)
-        inline = tomllib.loads("\n".join(line[2:] for line in block[1].splitlines()))
-        project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
-        self.assertEqual(inline["requires-python"], project["requires-python"])
-        self.assertCountEqual(inline["dependencies"], project["dependencies"])
+    def test_pinned_dependencies(self):
+        project = tomllib.loads((ROOT / "pyproject.toml").read_text())
+        for dep in project["project"]["dependencies"] + project["build-system"]["requires"]:
+            self.assertRegex(dep, r"^[\w.-]+==[0-9]+(?:\.[0-9]+)*$")
+        self.assertNotIn("# /// script", (ROOT / "leanx.py").read_text())
+
+    def test_optimized_python(self):
+        self.assert_success(self.cli("check", self.script(), PYTHONOPTIMIZE="1"))
+        self.assertEqual(len(self.calls()), 1)
 
     def test_invalid_metadata_fails_under_optimization(self):
-        script = self.script(version="nightly")
+        script = self.script()
+        script.write_text("-- /// script\n-- lean = \n-- ///\n")
         result = self.cli("check", script, PYTHONOPTIMIZE="1")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.calls(), [])

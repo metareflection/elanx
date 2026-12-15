@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Run standalone Lean files with inline dependencies"
 readme = { file = "README", content-type = "text/plain" }
 requires-python = ">=3.11"
-dependencies = ["filelock>=3.16", "platformdirs>=4", "tomli-w>=1", "tyro>=1.0"]
+dependencies = ["filelock==4.6.1", "platformdirs==4.15.1", "tomli-w==1.2.0", "tyro==1.0.17"]
 
 [project.scripts]
 leanx = "leanx:cli"
@@ -13,7 +13,7 @@ leanx = "leanx:cli"
 Repository = "https://github.com/metareflection/leanx"
 
 [build-system]
-requires = ["setuptools>=77"]
+requires = ["setuptools==84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]

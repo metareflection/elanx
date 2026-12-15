@@ -33,10 +33,10 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "filelock", specifier = ">=3.16" },
-    { name = "platformdirs", specifier = ">=4" },
-    { name = "tomli-w", specifier = ">=1" },
-    { name = "tyro", specifier = ">=1.0" },
+    { name = "filelock", specifier = "==4.6.1" },
+    { name = "platformdirs", specifier = "==4.15.1" },
+    { name = "tomli-w", specifier = "==1.2.0" },
+    { name = "tyro", specifier = "==1.0.17" },
 ]
 
 [[package]]
