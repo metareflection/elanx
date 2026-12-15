@@ -10,15 +10,5 @@ from a comment at the top of the file.
 
 Install uv, elan and Git, then try the examples from this checkout.
 
-    $ uv run leanx check examples/batteries.lean
-    $ uv run leanx run examples/hello.lean -- Ada
+    $ uvx --from git+https://github.com/metareflection/leanx.git leanx check examples/hello.lean -- Ada
     Hello, Ada!
-
-    $ uvx --from git+https://github.com/metareflection/leanx.git leanx check examples/hello.lean
-
-elan installs Lean on demand. Files with dependencies run
-in a cached Lake workspace. Use absolute paths for data files.
-Only check or run code you trust.
-
-    $ uv run leanx cache list
-    $ uv run leanx cache clean
