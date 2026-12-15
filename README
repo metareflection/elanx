@@ -13,7 +13,7 @@ Then run:
 
     $ uvx --from git+https://github.com/metareflection/elanx.git elanx run leanx/examples/batteries.lean -- Ada
 
-    info: elanx_env: no previous manifest, creating one from scratch
-    info: batteries: materializing new dependency
-    info: batteries: fetching revision 'v4.36.0' from https://github.com/leanprover-community/batteries.git
-    [Ada]
+    > info: elanx_env: no previous manifest, creating one from scratch
+    > info: batteries: materializing new dependency
+    > info: batteries: fetching revision 'v4.36.0' from https://github.com/leanprover-community/batteries.git
+    > [Ada]
