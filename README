@@ -11,5 +11,5 @@ Declare PEP-723 style inline dependencies in Lean:
 
 With uv, Git and elan on PATH, run:
 
-    $ uvx --from git+https://github.com/metareflection/leanx.git leanx run examples/batteries.lean -- Ada
+    $ uvx --from git+https://github.com/metareflection/elanx.git elanx run examples/batteries.lean -- Ada
     [Ada]

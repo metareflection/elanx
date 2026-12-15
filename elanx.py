@@ -36,14 +36,14 @@ def metadata(path: Path) -> tuple[str, dict[str, tuple[str, str]]]:
         repo = name
         if owner == "leanprover-community" and name in ("mathlib", "mathlib4"):
             name, repo = "mathlib", "mathlib4"
-        assert name not in packages and name != "leanx_env", f"conflicting package name: {name}"
+        assert name not in packages and name != "elanx_env", f"conflicting package name: {name}"
         packages[name] = (f"https://github.com/{owner}/{repo}.git", rev)
     return version, packages
 
 
 def lakefile(packages: dict[str, tuple[str, str]]) -> str:
     deps = (tomli_w.dumps(dict(name=name, git=url, rev=rev)) for name, (url, rev) in sorted(packages.items()))
-    return 'name = "leanx_env"\n' + "".join("\n[[require]]\n" + dep for dep in deps)
+    return 'name = "elanx_env"\n' + "".join("\n[[require]]\n" + dep for dep in deps)
 
 
 def main(command: Literal["check", "run"], target: str, args: tuple[str, ...] = (), /) -> int:
@@ -58,7 +58,7 @@ def main(command: Literal["check", "run"], target: str, args: tuple[str, ...] = 
 
     spec = lakefile(packages)
     digest = hashlib.sha256(f"1\n{toolchain}\n{spec}".encode()).hexdigest()
-    env = user_cache_path("leanx").resolve() / f"env-{digest}"
+    env = user_cache_path("elanx").resolve() / f"env-{digest}"
     lake = [*prefix, "lake"]
     with FileLock(str(env) + ".lock"):
         assert not env.is_symlink(), f"refusing symlinked environment: {env}"
@@ -77,7 +77,7 @@ def main(command: Literal["check", "run"], target: str, args: tuple[str, ...] = 
         return subprocess.call([*lake, "lean", path, *extra], cwd=env)
 
 
-cli = partial(tyro.cli, main)
+cli = partial(tyro.cli, main, prog="elanx")
 
 if __name__ == "__main__":
     sys.exit(cli())

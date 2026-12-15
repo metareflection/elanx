@@ -8,7 +8,7 @@ import tomllib
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 
-from leanx import lakefile, metadata
+from elanx import lakefile, metadata
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,16 +22,16 @@ from pathlib import Path
 import sys
 
 args = sys.argv[1:]
-with Path(os.environ["LEANX_TEST_LOG"]).open("a") as log:
+with Path(os.environ["ELANX_TEST_LOG"]).open("a") as log:
     print(json.dumps({"args": args, "cwd": str(Path.cwd())}), file=log)
 if "lake" in args and "update" in args:
-    if os.environ.get("LEANX_TEST_FAIL_UPDATE"):
+    if os.environ.get("ELANX_TEST_FAIL_UPDATE"):
         sys.exit(29)
     Path("lake-manifest.json").write_text("{}", encoding="utf-8")
-if args[-3:] == ["exe", "cache", "get"] and os.getenv("LEANX_TEST_FAIL_CACHE"):
+if args[-3:] == ["exe", "cache", "get"] and os.getenv("ELANX_TEST_FAIL_CACHE"):
     sys.exit(31)
 if "--run" in args or "lake" not in args:
-    sys.exit(int(os.environ.get("LEANX_TEST_EXIT_CODE", "0")))
+    sys.exit(int(os.environ.get("ELANX_TEST_EXIT_CODE", "0")))
 """
 
 
@@ -49,7 +49,7 @@ class CliTests(unittest.TestCase):
         elan.write_text(f"#!{sys.executable}\n{FAKE_ELAN}", encoding="utf-8")
         elan.chmod(0o755)
         path = f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"
-        self.env = dict(os.environ, PATH=path, LEANX_TEST_LOG=str(self.log), XDG_CACHE_HOME=str(self.cache), HOME=str(self.temp), LEANX_CACHE_DIR=str(self.temp / "ignored"))
+        self.env = dict(os.environ, PATH=path, ELANX_TEST_LOG=str(self.log), XDG_CACHE_HOME=str(self.cache), HOME=str(self.temp), ELANX_CACHE_DIR=str(self.temp / "ignored"))
 
     def script(self, *, dependencies=None, version=LEAN):
         # exercise paths with spaces
@@ -59,7 +59,7 @@ class CliTests(unittest.TestCase):
         return path
 
     def cli(self, *args, **extra_env):
-        return subprocess.run([sys.executable, "-m", "leanx", *map(str, args)], cwd=ROOT, env={**self.env, **extra_env}, text=True, capture_output=True, timeout=20)
+        return subprocess.run([sys.executable, "-m", "elanx", *map(str, args)], cwd=ROOT, env={**self.env, **extra_env}, text=True, capture_output=True, timeout=20)
 
     def calls(self):
         if not self.log.exists():
@@ -76,7 +76,7 @@ class CliTests(unittest.TestCase):
         project = tomllib.loads((ROOT / "pyproject.toml").read_text())
         for dep in project["project"]["dependencies"] + project["build-system"]["requires"]:
             self.assertRegex(dep, r"^[\w.-]+==[0-9]+(?:\.[0-9]+)*$")
-        self.assertNotIn("# /// script", (ROOT / "leanx.py").read_text())
+        self.assertNotIn("# /// script", (ROOT / "elanx.py").read_text())
 
     def test_optimized_python(self):
         self.assert_success(self.cli("check", self.script(), PYTHONOPTIMIZE="1"))
@@ -91,8 +91,8 @@ class CliTests(unittest.TestCase):
 
     def test_check_and_run_forward_arguments_and_exit_status(self):
         script = self.script()
-        check = self.cli("check", script, LEANX_TEST_EXIT_CODE="11")
-        run = self.cli("run", script, "--", "two words", "--flag", LEANX_TEST_EXIT_CODE="17")
+        check = self.cli("check", script, ELANX_TEST_EXIT_CODE="11")
+        run = self.cli("run", script, "--", "two words", "--flag", ELANX_TEST_EXIT_CODE="17")
 
         self.assertEqual(check.returncode, 11, check.stdout + check.stderr)
         self.assertEqual(run.returncode, 17, run.stdout + run.stderr)
@@ -151,7 +151,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.calls(), [])
 
     def test_invalid_dependency_specs(self):
-        for deps in ["a/b@v1", [42], ["../b@v1"], ["a/b@-flag"], ["a/b@v1", "c/b@v2"], ["a/leanx_env@v1"]]:
+        for deps in ["a/b@v1", [42], ["../b@v1"], ["a/b@-flag"], ["a/b@v1", "c/b@v2"], ["a/elanx_env@v1"]]:
             with self.subTest(deps=deps), self.assertRaises(AssertionError):
                 metadata(self.script(dependencies=deps))
 
@@ -165,7 +165,7 @@ class CliTests(unittest.TestCase):
 
     def test_failed_mathlib_download_is_retried(self):
         script = self.script(dependencies=["leanprover-community/mathlib4@v4.36.0"])
-        failed = self.cli("check", script, LEANX_TEST_FAIL_CACHE="1")
+        failed = self.cli("check", script, ELANX_TEST_FAIL_CACHE="1")
         self.assertEqual(failed.returncode, 31)
         self.assertNotIn("Traceback", failed.stderr)
         self.assertEqual(len(self.calls()), 2)
@@ -191,7 +191,7 @@ class CliTests(unittest.TestCase):
 
     def test_workspace_keeps_previous_cache_key(self):
         url = "https://github.com/user/repo.git"
-        expected = f'name = "leanx_env"\n\n[[require]]\nname = "repo"\ngit = "{url}"\nrev = "v1"\n'
+        expected = f'name = "elanx_env"\n\n[[require]]\nname = "repo"\ngit = "{url}"\nrev = "v1"\n'
         self.assertEqual(lakefile({"repo": (url, "v1")}), expected)
 
     def test_concurrent_checks_share_one_update(self):
@@ -219,7 +219,7 @@ class CliTests(unittest.TestCase):
 
     def test_dependency_run_forwards_arguments_and_exit_status(self):
         script = self.script(dependencies=["user/repo@v1"])
-        result = self.cli("run", script, "--", "two words", "--flag", LEANX_TEST_EXIT_CODE="17")
+        result = self.cli("run", script, "--", "two words", "--flag", ELANX_TEST_EXIT_CODE="17")
         self.assertEqual(result.returncode, 17, result.stdout + result.stderr)
         update, run = self.calls()
         self.assertEqual(run["cwd"], update["cwd"])
@@ -244,7 +244,7 @@ class CliTests(unittest.TestCase):
 
     def test_failed_update_is_retried(self):
         script = self.script(dependencies=["user/repo@v1"])
-        failed = self.cli("check", script, LEANX_TEST_FAIL_UPDATE="1")
+        failed = self.cli("check", script, ELANX_TEST_FAIL_UPDATE="1")
         self.assertEqual(failed.returncode, 29)
         self.assertEqual(len(self.calls()), 1)
 
