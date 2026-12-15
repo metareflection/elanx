@@ -1,10 +1,14 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
+
+from leanx import lakefile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,7 +35,7 @@ if "--run" in args or "lake" not in args:
 
 class CliTests(unittest.TestCase):
     def setUp(self):
-        # Isolate the cache and log every invocation of a fake elan.
+        # isolate the cache and log fake elan calls
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.temp = Path(temp.name)
@@ -46,7 +50,7 @@ class CliTests(unittest.TestCase):
         self.env = dict(os.environ, PATH=path, LEANX_TEST_LOG=str(self.log), LEANX_CACHE_DIR=str(self.cache))
 
     def script(self, *, dependencies=None, version=LEAN):
-        # Use a path with spaces to exercise argument handling.
+        # exercise paths with spaces
         path = self.temp / "Sample file.lean"
         deps = "" if dependencies is None else f"-- dependencies = {json.dumps(dependencies)}\n"
         path.write_text(f'-- /// script\n-- lean = "{version}"\n{deps}-- ///\ndef main : IO Unit := pure ()\n', encoding="utf-8")
@@ -66,6 +70,21 @@ class CliTests(unittest.TestCase):
     def assert_success(self, result):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_inline_metadata_matches_project(self):
+        source = (ROOT / "leanx.py").read_text(encoding="utf-8")
+        block = re.search(r"^# /// script\n((?:^#(?: [^\n]*)?\n)*?)^# ///$", source, re.MULTILINE)
+        self.assertIsNotNone(block)
+        inline = tomllib.loads("\n".join(line[2:] for line in block[1].splitlines()))
+        project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+        self.assertEqual(inline["requires-python"], project["requires-python"])
+        self.assertCountEqual(inline["dependencies"], project["dependencies"])
+
+    def test_invalid_metadata_fails_under_optimization(self):
+        script = self.script(version="nightly")
+        result = self.cli("check", script, PYTHONOPTIMIZE="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.calls(), [])
+
     def test_check_and_run_forward_arguments_and_exit_status(self):
         script = self.script()
         check = self.cli("check", script, LEANX_TEST_EXIT_CODE="11")
@@ -78,6 +97,24 @@ class CliTests(unittest.TestCase):
         self.assertEqual(check_call["args"][-2:], ["lean", str(script)])
         self.assertIn(TOOLCHAIN, run_call["args"])
         self.assertEqual(run_call["args"][-5:], ["lean", "--run", str(script), "two words", "--flag"])
+
+    def test_run_without_separator(self):
+        script = self.script()
+        self.assert_success(self.cli("run", script))
+        self.assert_success(self.cli("run", script, "--flag"))
+        plain, flagged = self.calls()
+        self.assertEqual(plain["args"][-3:], ["lean", "--run", str(script)])
+        self.assertEqual(flagged["args"][-4:], ["lean", "--run", str(script), "--flag"])
+
+    def test_separator_before_path(self):
+        script = self.script()
+        self.assert_success(self.cli("run", "--", script, "Ada"))
+        self.assertEqual(self.calls()[0]["args"][-3:], ["--run", str(script), "Ada"])
+
+    def test_invalid_command_arguments(self):
+        self.assertNotEqual(self.cli("check", self.script(), "extra").returncode, 0)
+        self.assertNotEqual(self.cli("cache", "unknown").returncode, 0)
+        self.assertEqual(self.calls(), [])
 
     def test_malformed_headers_fail_before_invoking_elan(self):
         script = self.temp / "Broken.lean"
@@ -92,6 +129,11 @@ class CliTests(unittest.TestCase):
                 result = self.cli("check", script)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(self.calls(), [])
+
+    def test_workspace_keeps_previous_cache_key(self):
+        url = "https://github.com/user/repo.git"
+        expected = f'name = "leanx_env"\n\n[[require]]\nname = "repo"\ngit = "{url}"\nrev = "v1"\n'
+        self.assertEqual(lakefile({"repo": (url, "v1")}), expected)
 
     def test_dependency_workspace_is_reused(self):
         script = self.script(dependencies=["user/repo@v1"])

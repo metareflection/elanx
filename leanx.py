@@ -1,4 +1,8 @@
-import argparse
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["filelock>=3.16", "platformdirs>=4", "tomli-w>=1", "tyro>=1.0"]
+# ///
+
 import hashlib
 import os
 import re
@@ -7,8 +11,12 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from typing import Literal
 
+import tomli_w
+import tyro
 from filelock import FileLock
+from platformdirs import user_cache_path
 
 
 # ===----------------------------------------------------------------------=== #
@@ -17,87 +25,84 @@ from filelock import FileLock
 
 
 def metadata(path: Path) -> tuple[str, dict[str, tuple[str, str]]]:
-    # Read the leading TOML block and resolve Git dependency names.
-    lines = iter(path.read_text(encoding="utf-8-sig").lstrip().splitlines())
-    if next(lines, "").rstrip() != "-- /// script":
-        raise ValueError("expected a leading -- /// script block")
-    block = []
-    for line in lines:
-        line = line.strip()
-        if line == "-- ///":
-            break
-        if not line.startswith("--"):
-            raise ValueError("expected a comment in script metadata")
-        block.append(line[2:])
-    else:
-        raise ValueError("missing closing -- ///")
-    data = tomllib.loads("\n".join(block))
+    # leading lean comments -> toolchain + git revisions
+    lines = path.read_text(encoding="utf-8-sig").lstrip().splitlines()
+    assert lines and lines[0].rstrip() == "-- /// script", "expected a leading -- /// script block"
+    end = next((i for i, line in enumerate(lines) if line.strip() == "-- ///"), None)
+    assert end, "missing closing -- ///"
+    block = [line.lstrip() for line in lines[1:end]]
+    assert all(line.startswith("--") for line in block), "expected comments in script metadata"
+    data = tomllib.loads("\n".join(line[2:] for line in block))
     version = data.pop("lean", None)
     deps = data.pop("dependencies", [])
-    if data:
-        raise ValueError(f"unknown metadata keys: {', '.join(data)}")
-    if not isinstance(version, str) or not re.fullmatch(r"v4\.[0-9]+\.[0-9]+", version):
-        raise ValueError("expected lean version like v4.36.0")
-    if not isinstance(deps, list):
-        raise ValueError("dependencies must be an array")
+    assert not data, f"unknown metadata keys: {', '.join(data)}"
+    assert isinstance(version, str) and re.fullmatch(r"v4\.[0-9]+\.[0-9]+", version), "expected lean version like v4.36.0"
+    assert isinstance(deps, list), "dependencies must be an array"
+
     packages = {}
     part = r"([A-Za-z0-9][A-Za-z0-9_.-]*)"
     for dep in deps:
-        match = re.fullmatch(f"{part}/{part}@{part}", dep) if isinstance(dep, str) else None
-        if match is None:
-            raise ValueError(f"expected owner/repo@revision, got {dep!r}")
-        owner, repo, rev = match.groups()
-        name = repo
-        if owner == "leanprover-community" and repo in ("mathlib", "mathlib4"):
+        match = isinstance(dep, str) and re.fullmatch(f"{part}/{part}@{part}", dep)
+        assert match, f"expected owner/repo@revision, got {dep!r}"
+        owner, name, rev = match.groups()
+        repo = name
+        if owner == "leanprover-community" and name in ("mathlib", "mathlib4"):
             name, repo = "mathlib", "mathlib4"
-        if name in packages or name == "leanx_env":
-            raise ValueError(f"conflicting package name: {name}")
+        assert name not in packages and name != "leanx_env", f"conflicting package name: {name}"
         packages[name] = (f"https://github.com/{owner}/{repo}.git", rev)
     return version, packages
 
 
 def lakefile(packages: dict[str, tuple[str, str]]) -> str:
-    # Keep package order stable across scripts sharing the same cache.
-    text = 'name = "leanx_env"\n'
-    for name, (url, rev) in sorted(packages.items()):
-        text += f'\n[[require]]\nname = "{name}"\ngit = "{url}"\nrev = "{rev}"\n'
-    return text
+    # canonical dependency order for the cache key
+    deps = (tomli_w.dumps(dict(name=name, git=url, rev=rev)) for name, (url, rev) in sorted(packages.items()))
+    return 'name = "leanx_env"\n' + "".join("\n[[require]]\n" + dep for dep in deps)
 
 
 # ===----------------------------------------------------------------------=== #
-# dependency environments
+# lake workspaces
 # ===----------------------------------------------------------------------=== #
 
 
 def cache_root() -> Path:
-    base = Path(os.getenv("XDG_CACHE_HOME") or Path.home() / ".cache")
-    return Path(os.getenv("LEANX_CACHE_DIR") or base / "leanx").expanduser().resolve()
+    # platform cache with an explicit workspace override
+    return Path(os.getenv("LEANX_CACHE_DIR") or user_cache_path("leanx")).expanduser().resolve()
 
 
-def manage(action: str) -> None:
-    # Only list or remove workspaces marked as belonging to leanx.
-    root = cache_root()
-    if not root.is_dir():
+def manage(env: Path, action: str) -> None:
+    # lock before checking ownership to avoid racing lake
+    if not re.fullmatch("env-[a-f0-9]{64}", env.name):
         return
-    for env in sorted(root.iterdir()):
-        if not re.fullmatch("env-[a-f0-9]{64}", env.name):
-            continue
-        with FileLock(str(env) + ".lock"):
-            if env.is_symlink() or not (env / ".leanx").is_file():
-                continue
-            if action == "clean":
-                shutil.rmtree(env)
-            else:
-                print(env, (env / "lean-toolchain").read_text().strip())
+    with FileLock(str(env) + ".lock"):
+        if env.is_symlink() or not (env / ".leanx").is_file():
+            return
+        if action == "clean":
+            return shutil.rmtree(env)
+        print(env, (env / "lean-toolchain").read_text().strip())
 
 
-def execute(path: Path, args: list[str] | None) -> int:
-    # Invoke Lean directly unless imports require a Lake workspace.
+def prepare(env: Path, lake: list[str], toolchain: str, spec: str, mathlib: bool) -> None:
+    # publish .ready only after all downloads succeed
+    assert not env.is_symlink(), f"refusing symlinked environment: {env}"
+    ready = env / ".ready"
+    if ready.exists():
+        return
+    env.mkdir(exist_ok=True)
+    (env / "lean-toolchain").write_text(toolchain + "\n")
+    (env / "lakefile.toml").write_text(spec)
+    (env / ".leanx").touch()
+    subprocess.run([*lake, "update"], cwd=env, check=True)
+    if mathlib:
+        subprocess.run([*lake, "exe", "cache", "get"], cwd=env, check=True)
+    ready.touch()
+
+
+def execute(path: Path, args: tuple[str, ...] | None) -> int:
+    # bypass lake for standalone scripts
     version, packages = metadata(path)
     home = Path(os.getenv("ELAN_HOME") or Path.home() / ".elan")
     elan = shutil.which("elan") or shutil.which("elan", path=str(home / "bin"))
-    if not elan:
-        raise ValueError("install elan first: https://github.com/leanprover/elan")
+    assert elan, "install elan first: https://github.com/leanprover/elan"
     toolchain = "leanprover/lean4:" + version
     prefix = [elan, "run", "--install", toolchain]
     run = [] if args is None else ["--run", path, *args]
@@ -107,22 +112,10 @@ def execute(path: Path, args: list[str] | None) -> int:
     spec = lakefile(packages)
     digest = hashlib.sha256(f"1\n{toolchain}\n{spec}".encode()).hexdigest()
     env = cache_root() / f"env-{digest}"
-    env.parent.mkdir(parents=True, exist_ok=True)
+    lake = [*prefix, "lake"]
     with FileLock(str(env) + ".lock"):
-        env.mkdir(exist_ok=True)
-        if env.is_symlink():
-            raise ValueError(f"refusing symlinked environment: {env}")
-        lake = [*prefix, "lake"]
-        ready = env / ".ready"
-        if not ready.exists():
-            (env / "lean-toolchain").write_text(toolchain + "\n")
-            (env / "lakefile.toml").write_text(spec)
-            (env / ".leanx").touch()
-            subprocess.run([*lake, "update"], cwd=env, check=True)
-            if "mathlib" in packages:
-                subprocess.run([*lake, "exe", "cache", "get"], cwd=env, check=True)
-            ready.touch()
-        # Lake builds imported modules. Lean consumes the path following --run.
+        prepare(env, lake, toolchain, spec, "mathlib" in packages)
+        # lake and lean --run each consume a path
         extra = ["--", *run] if run else []
         return subprocess.call([*lake, "lean", path, *extra], cwd=env)
 
@@ -132,27 +125,35 @@ def execute(path: Path, args: list[str] | None) -> int:
 # ===----------------------------------------------------------------------=== #
 
 
-def main() -> int:
-    # Dispatch commands and propagate exit codes from Lean and Lake.
-    parser = argparse.ArgumentParser(description="Run trusted Lean files with a pinned toolchain and optional Git dependencies.")
-    sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("check", help="check a Lean file").add_argument("file", type=Path)
-    run = sub.add_parser("run", help="execute main")
-    run.add_argument("file", type=Path)
-    run.add_argument("args", nargs=argparse.REMAINDER)
-    sub.add_parser("cache", help="manage environments").add_argument("action", choices=["list", "clean"])
-    opts = parser.parse_args()
+def main(command: Literal["check", "run", "cache"], target: str, args: tuple[str, ...] = (), /) -> int:
+    # forward script argv unchanged after the path
+    assert command == "run" or not args, f"unexpected arguments for {command}"
+    if command != "cache":
+        return execute(Path(target).resolve(strict=True), args if command == "run" else None)
+
+    assert target in ("list", "clean"), "expected cache list or cache clean"
+    root = cache_root()
+    if not root.is_dir():
+        return 0
+    for env in sorted(root.iterdir()):
+        manage(env, target)
+    return 0
+
+
+def cli() -> int:
+    # keep script flags out of tyro option parsing
+    if not __debug__:
+        sys.exit("leanx requires assertions enabled")
+    argv = sys.argv[1:]
+    if len(argv) > 2 and argv[0] == "run" and "--" not in argv[1:3]:
+        argv.insert(2, "--")
     try:
-        if opts.command == "cache":
-            manage(opts.action)
-            return 0
-        return execute(opts.file.resolve(strict=True), getattr(opts, "args", None))
+        return tyro.cli(main, args=argv, prog="leanx")
     except subprocess.CalledProcessError as error:
         return error.returncode
-    except (OSError, ValueError) as error:
-        print(f"leanx: {error}", file=sys.stderr)
-        return 1
+    except (AssertionError, OSError, ValueError) as error:
+        sys.exit(f"leanx: {error}")
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(cli())
