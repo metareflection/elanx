@@ -9,7 +9,7 @@ Declare PEP-723 style inline dependencies in Lean:
     def main (args : List String) : IO Unit := IO.println args
 
 
-With uv, Git and elan on PATH, run:
+Then run:
 
     $ uvx --from git+https://github.com/metareflection/elanx.git elanx run examples/batteries.lean -- Ada
     [Ada]
