@@ -1,10 +1,13 @@
 import hashlib
 import re
+import shutil
 import subprocess
 import sys
 import tomllib
+import urllib.request
 from functools import partial
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Literal
 
 import tomli_w
@@ -14,6 +17,7 @@ from platformdirs import user_cache_path
 
 
 def metadata(path: Path) -> tuple[str, dict[str, tuple[str, str]]]:
+    # leading toml block -> lean version and git revisions
     lines = path.read_text(encoding="utf-8-sig").lstrip().splitlines()
     assert lines and lines[0].rstrip() == "-- /// script", "expected a leading -- /// script block"
     end = next((i for i, line in enumerate(lines) if line.strip() == "-- ///"), None)
@@ -42,16 +46,24 @@ def metadata(path: Path) -> tuple[str, dict[str, tuple[str, str]]]:
 
 
 def lakefile(packages: dict[str, tuple[str, str]]) -> str:
+    # sort dependencies to stabilize the workspace hash
     deps = (tomli_w.dumps(dict(name=name, git=url, rev=rev)) for name, (url, rev) in sorted(packages.items()))
     return 'name = "elanx_env"\n' + "".join("\n[[require]]\n" + dep for dep in deps)
 
 
 def main(command: Literal["check", "run"], target: str, args: tuple[str, ...] = (), /) -> int:
+    # bypass lake when the script has no dependencies
     assert command == "run" or not args, f"unexpected arguments for {command}"
+    if target.startswith("https://raw.githubusercontent.com/"):
+        with TemporaryDirectory() as tmp, urllib.request.urlopen(target, timeout=30) as response:
+            script = Path(tmp) / "Script.lean"
+            script.write_bytes(response.read())
+            return main(command, str(script), args)
+
     path = Path(target).resolve(strict=True)
     version, packages = metadata(path)
     toolchain = "leanprover/lean4:" + version
-    prefix = ["elan", "run", "--install", toolchain]
+    prefix = [shutil.which("elan") or Path.home() / ".elan/bin/elan", "run", "--install", toolchain]
     run = ["--run", path, *args] if command == "run" else []
     if not packages:
         return subprocess.call([*prefix, "lean", *(run or [path])])

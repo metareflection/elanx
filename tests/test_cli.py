@@ -1,3 +1,4 @@
+import io
 import json
 import os
 from pathlib import Path
@@ -8,7 +9,9 @@ import tomllib
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 
-from elanx import lakefile, metadata
+from unittest.mock import patch
+
+from elanx import lakefile, main, metadata
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -177,6 +180,38 @@ class CliTests(unittest.TestCase):
         args = ["--help", "--some_flag", "--", "", "two words"]
         self.assert_success(self.cli("run", script, "--", *args))
         self.assertEqual(self.calls()[0]["args"][-len(args):], args)
+
+    def test_raw_github_script(self):
+        url = "https://raw.githubusercontent.com/metareflection/elanx/main/examples/batteries.lean"
+        source = (ROOT / "examples/batteries.lean").read_bytes()
+
+        def invoke(argv, cwd):
+            if argv[-1] == "update":
+                return 0
+            path = Path(argv[-2])
+            self.assertEqual(path.read_bytes(), source)
+            self.assertEqual(argv[-3:], ["--run", path, "Ada"])
+            return 17
+
+        with patch("urllib.request.urlopen", return_value=io.BytesIO(source)), patch("elanx.user_cache_path", return_value=self.cache), patch("subprocess.call", side_effect=invoke) as call:
+            self.assertEqual(main("run", url, ("Ada",)), 17)
+            path = call.call_args.args[0][-2]
+            self.assertFalse(path.exists())
+
+    def test_elan_home_fallback(self):
+        home_bin = self.temp / ".elan/bin"
+        home_bin.mkdir(parents=True)
+        (home_bin / "elan").symlink_to(self.temp / "bin/elan")
+        script = self.script(dependencies=["user/repo@v1"])
+        self.assert_success(self.cli("run", script, "--", "Ada", PATH=str(self.temp)))
+        self.assertEqual(len(self.updates()), 1)
+        self.assertEqual(self.calls()[-1]["args"][-3:], ["--run", str(script), "Ada"])
+
+    def test_path_precedes_home(self):
+        home_bin = self.temp / ".elan/bin"
+        home_bin.mkdir(parents=True)
+        (home_bin / "elan").symlink_to("/bin/false")
+        self.assert_success(self.cli("check", self.script()))
 
     def test_missing_elan(self):
         result = self.cli("check", self.script(), PATH=str(self.temp), ELAN_HOME=str(self.temp))
