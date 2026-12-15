@@ -18,6 +18,3 @@ Then run:
     > info: batteries: materializing new dependency
     > info: batteries: fetching revision 'v4.36.0' from https://github.com/leanprover-community/batteries.git
     > Hello, Ada!
-
-Only check or run scripts you trust. For a fixed revision, replace main
-in the raw GitHub URL with a commit hash.
